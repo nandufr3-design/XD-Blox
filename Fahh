@@ -1,0 +1,599 @@
+-- Discord Message-Area UI (Fixed Scope + Resizable + GIFs/Stickers + Username PFP Lookup)
+local Players = game:GetService("Players")
+local HttpService = game:GetService("HttpService")
+local UserInputService = game:GetService("UserInputService")
+local CoreGui = game:GetService("CoreGui")
+
+local LocalPlayer = Players.LocalPlayer
+local RELAY_URL = "https://w-596cc-default-rtdb.firebaseio.com"
+local SERVER_ROOM = tostring(game.PlaceId) .. "_" .. tostring(game.JobId ~= "" and game.JobId or "StudioTest")
+
+local httpRequest = (syn and syn.request)
+	or (http and http.request)
+	or http_request
+	or (fluxus and fluxus.request)
+	or request
+
+-- Clean up any old UI
+local old = CoreGui:FindFirstChild("DiscordMsgPanelUI")
+if old then
+	old:Destroy()
+end
+
+-- Forward declaration so sticker & GIF buttons always work
+local sendMessage
+
+-- Free Custom Profile Settings
+local Profile = {
+	DisplayName = LocalPlayer.DisplayName,
+	NameColor = "#F47FFF",
+	Badge = "NITRO",
+	StatusNote = "Online",
+	AvatarId = "",
+	LookupUsername = "",
+	ResolvedUserId = LocalPlayer.UserId,
+}
+
+local function resolveUsernameToUserId(username)
+	local clean = tostring(username or ""):gsub("^%s+", ""):gsub("%s+$", "")
+	if clean == "" then
+		return LocalPlayer.UserId
+	end
+	local ok, uid = pcall(function()
+		return Players:GetUserIdFromNameAsync(clean)
+	end)
+	if ok and type(uid) == "number" and uid > 0 then
+		return uid
+	end
+	return LocalPlayer.UserId
+end
+
+local function applyAvatar(avatarLabel, userId, customAssetId)
+	local digits = tostring(customAssetId or ""):gsub("%D+", "")
+	if digits ~= "" then
+		avatarLabel.Image = "rbxassetid://" .. digits
+		return
+	end
+	local targetId = (type(userId) == "number" and userId > 0) and userId or LocalPlayer.UserId
+	task.spawn(function()
+		local ok, thumb = pcall(function()
+			return Players:GetUserThumbnailAsync(
+				targetId,
+				Enum.ThumbnailType.HeadShot,
+				Enum.ThumbnailSize.Size150x150
+			)
+		end)
+		if ok and thumb and avatarLabel and avatarLabel.Parent then
+			avatarLabel.Image = thumb
+		end
+	end)
+end
+
+-- ScreenGui
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "DiscordMsgPanelUI"
+screenGui.ResetOnSpawn = false
+screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+screenGui.Parent = CoreGui
+
+-- Mobile Floating Toggle Button
+local miniBtn = Instance.new("TextButton")
+miniBtn.Name = "MiniBtn"
+miniBtn.Size = UDim2.new(0, 42, 0, 42)
+miniBtn.Position = UDim2.new(0, 12, 0.5, -21)
+miniBtn.BackgroundColor3 = Color3.fromRGB(88, 101, 242)
+miniBtn.Text = "#"
+miniBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+miniBtn.Font = Enum.Font.GothamBlack
+miniBtn.TextSize = 18
+miniBtn.Active = true
+miniBtn.Draggable = true
+miniBtn.Parent = screenGui
+Instance.new("UICorner", miniBtn).CornerRadius = UDim.new(1, 0)
+
+-- Main Resizable & Draggable Panel
+local panel = Instance.new("Frame")
+panel.Name = "MessagePanel"
+panel.Size = UDim2.new(0, 410, 0, 345)
+panel.Position = UDim2.new(0.5, -205, 0.5, -172)
+panel.BackgroundColor3 = Color3.fromRGB(49, 51, 56)
+panel.BorderSizePixel = 0
+panel.Active = true
+panel.Draggable = true
+panel.Parent = screenGui
+Instance.new("UICorner", panel).CornerRadius = UDim.new(0, 10)
+
+local panelStroke = Instance.new("UIStroke")
+panelStroke.Color = Color3.fromRGB(30, 31, 34)
+panelStroke.Thickness = 1
+panelStroke.Parent = panel
+
+miniBtn.MouseButton1Click:Connect(function()
+	panel.Visible = not panel.Visible
+end)
+
+-- Top Header
+local topBar = Instance.new("Frame")
+topBar.Size = UDim2.new(1, 0, 0, 38)
+topBar.BackgroundColor3 = Color3.fromRGB(43, 45, 49)
+topBar.BorderSizePixel = 0
+topBar.Parent = panel
+Instance.new("UICorner", topBar).CornerRadius = UDim.new(0, 10)
+
+local topFix = Instance.new("Frame")
+topFix.Size = UDim2.new(1, 0, 0, 10)
+topFix.Position = UDim2.new(0, 0, 1, -10)
+topFix.BackgroundColor3 = Color3.fromRGB(43, 45, 49)
+topFix.BorderSizePixel = 0
+topFix.Parent = topBar
+
+local hashLabel = Instance.new("TextLabel")
+hashLabel.Size = UDim2.new(0, 22, 1, 0)
+hashLabel.Position = UDim2.new(0, 10, 0, 0)
+hashLabel.BackgroundTransparency = 1
+hashLabel.Text = "#"
+hashLabel.TextColor3 = Color3.fromRGB(148, 155, 164)
+hashLabel.Font = Enum.Font.GothamBlack
+hashLabel.TextSize = 18
+hashLabel.Parent = topBar
+
+local titleLabel = Instance.new("TextLabel")
+titleLabel.Size = UDim2.new(0.45, 0, 1, 0)
+titleLabel.Position = UDim2.new(0, 30, 0, 0)
+titleLabel.BackgroundTransparency = 1
+titleLabel.Text = "general"
+titleLabel.TextColor3 = Color3.fromRGB(242, 243, 245)
+titleLabel.TextXAlignment = Enum.TextXAlignment.Left
+titleLabel.Font = Enum.Font.GothamBold
+titleLabel.TextSize = 14
+titleLabel.Parent = topBar
+
+local editBtn = Instance.new("TextButton")
+editBtn.Size = UDim2.new(0, 68, 0, 24)
+editBtn.Position = UDim2.new(1, -100, 0.5, -12)
+editBtn.BackgroundColor3 = Color3.fromRGB(88, 101, 242)
+editBtn.Text = "Customize"
+editBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+editBtn.Font = Enum.Font.GothamBold
+editBtn.TextSize = 11
+editBtn.Parent = topBar
+Instance.new("UICorner", editBtn).CornerRadius = UDim.new(0, 5)
+
+local closeBtn = Instance.new("TextButton")
+closeBtn.Size = UDim2.new(0, 24, 0, 24)
+closeBtn.Position = UDim2.new(1, -28, 0.5, -12)
+closeBtn.BackgroundColor3 = Color3.fromRGB(218, 55, 60)
+closeBtn.Text = "X"
+closeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+closeBtn.Font = Enum.Font.GothamBold
+closeBtn.TextSize = 11
+closeBtn.Parent = topBar
+Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 5)
+
+local running = true
+closeBtn.MouseButton1Click:Connect(function()
+	running = false
+	screenGui:Destroy()
+end)
+
+-- Scrolling Message Feed
+local msgScroll = Instance.new("ScrollingFrame")
+msgScroll.Size = UDim2.new(1, -12, 1, -92)
+msgScroll.Position = UDim2.new(0, 6, 0, 42)
+msgScroll.BackgroundTransparency = 1
+msgScroll.BorderSizePixel = 0
+msgScroll.ScrollBarThickness = 4
+msgScroll.ScrollBarImageColor3 = Color3.fromRGB(30, 31, 34)
+msgScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+msgScroll.Parent = panel
+
+local listLayout = Instance.new("UIListLayout")
+listLayout.Padding = UDim.new(0, 10)
+listLayout.SortOrder = Enum.SortOrder.LayoutOrder
+listLayout.Parent = msgScroll
+
+-- Date Divider
+local dateDivider = Instance.new("Frame")
+dateDivider.Size = UDim2.new(1, -8, 0, 18)
+dateDivider.BackgroundTransparency = 1
+dateDivider.LayoutOrder = 0
+dateDivider.Parent = msgScroll
+
+local lineL = Instance.new("Frame")
+lineL.Size = UDim2.new(0.5, -62, 0, 1)
+lineL.Position = UDim2.new(0, 0, 0.5, 0)
+lineL.BackgroundColor3 = Color3.fromRGB(63, 65, 71)
+lineL.BorderSizePixel = 0
+lineL.Parent = dateDivider
+
+local dateText = Instance.new("TextLabel")
+dateText.Size = UDim2.new(0, 118, 1, 0)
+dateText.Position = UDim2.new(0.5, -59, 0, 0)
+dateText.BackgroundTransparency = 1
+dateText.Text = os.date("%B %d, %Y")
+dateText.TextColor3 = Color3.fromRGB(148, 155, 164)
+dateText.Font = Enum.Font.GothamBold
+dateText.TextSize = 10
+dateText.Parent = dateDivider
+
+local lineR = Instance.new("Frame")
+lineR.Size = UDim2.new(0.5, -62, 0, 1)
+lineR.Position = UDim2.new(0.5, 62, 0.5, 0)
+lineR.BackgroundColor3 = Color3.fromRGB(63, 65, 71)
+lineR.BorderSizePixel = 0
+lineR.Parent = dateDivider
+
+-- Customization Drawer
+local drawer = Instance.new("ScrollingFrame")
+drawer.Size = UDim2.new(1, -16, 1, -96)
+drawer.Position = UDim2.new(0, 8, 0, 44)
+drawer.BackgroundColor3 = Color3.fromRGB(35, 36, 40)
+drawer.BorderSizePixel = 0
+drawer.ScrollBarThickness = 4
+drawer.CanvasSize = UDim2.new(0, 0, 0, 260)
+drawer.Visible = false
+drawer.ZIndex = 10
+drawer.Parent = panel
+Instance.new("UICorner", drawer).CornerRadius = UDim.new(0, 8)
+
+local function makeBox(ph, val, y)
+	local b = Instance.new("TextBox")
+	b.Size = UDim2.new(1, -16, 0, 28)
+	b.Position = UDim2.new(0, 8, 0, y)
+	b.BackgroundColor3 = Color3.fromRGB(56, 58, 64)
+	b.PlaceholderText = ph
+	b.PlaceholderColor3 = Color3.fromRGB(148, 155, 164)
+	b.Text = val
+	b.TextColor3 = Color3.fromRGB(242, 243, 245)
+	b.ClearTextOnFocus = false
+	b.Font = Enum.Font.Gotham
+	b.TextSize = 11
+	b.ZIndex = 11
+	b.Parent = drawer
+	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 5)
+	return b
+end
+
+local nameBox = makeBox("Custom Display Name", Profile.DisplayName, 8)
+local lookupUserBox = makeBox("Roblox Username for PFP (e.g. ProRitkula1)", Profile.LookupUsername, 42)
+local badgeBox = makeBox("Free Badge Tag (e.g. NITRO, VIP, MOD)", Profile.Badge, 76)
+local statusBox = makeBox("Custom Status Note (e.g. Chilling, Grinding)", Profile.StatusNote, 110)
+local colorBox = makeBox("Name Hex Color (#F47FFF, #57F287, #FEE75C)", Profile.NameColor, 144)
+local avatarBox = makeBox("Custom Avatar Image ID (optional override)", Profile.AvatarId, 178)
+
+local saveBtn = Instance.new("TextButton")
+saveBtn.Size = UDim2.new(1, -16, 0, 30)
+saveBtn.Position = UDim2.new(0, 8, 0, 214)
+saveBtn.BackgroundColor3 = Color3.fromRGB(35, 165, 90)
+saveBtn.Text = "Save & Apply Customizations"
+saveBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+saveBtn.Font = Enum.Font.GothamBold
+saveBtn.TextSize = 11
+saveBtn.ZIndex = 11
+saveBtn.Parent = drawer
+Instance.new("UICorner", saveBtn).CornerRadius = UDim.new(0, 5)
+
+-- GIF & Sticker Picker Popup
+local mediaPicker = Instance.new("Frame")
+mediaPicker.Size = UDim2.new(1, -16, 0, 118)
+mediaPicker.Position = UDim2.new(0, 8, 1, -166)
+mediaPicker.BackgroundColor3 = Color3.fromRGB(35, 36, 40)
+mediaPicker.BorderSizePixel = 0
+mediaPicker.Visible = false
+mediaPicker.ZIndex = 12
+mediaPicker.Parent = panel
+Instance.new("UICorner", mediaPicker).CornerRadius = UDim.new(0, 8)
+
+local mediaTitle = Instance.new("TextLabel")
+mediaTitle.Size = UDim2.new(1, -12, 0, 22)
+mediaTitle.Position = UDim2.new(0, 8, 0, 4)
+mediaTitle.BackgroundTransparency = 1
+mediaTitle.Text = "Quick Stickers & GIF/Image Asset IDs"
+mediaTitle.TextColor3 = Color3.fromRGB(242, 243, 245)
+mediaTitle.TextXAlignment = Enum.TextXAlignment.Left
+mediaTitle.Font = Enum.Font.GothamBold
+mediaTitle.TextSize = 11
+mediaTitle.ZIndex = 13
+mediaTitle.Parent = mediaPicker
+
+local stickerPresets = {
+	{ label = "GG!", value = "[STICKER: GG!]" },
+	{ label = "W", value = "[STICKER: W]" },
+	{ label = "LOL", value = "[STICKER: LOL]" },
+	{ label = "GGs", value = "[STICKER: GGs]" },
+	{ label = "VIP", value = "[STICKER: VIP]" },
+	{ label = "OMG", value = "[STICKER: OMG]" },
+}
+
+for idx, preset in ipairs(stickerPresets) do
+	local col = (idx - 1) % 3
+	local rowIdx = math.floor((idx - 1) / 3)
+	local sBtn = Instance.new("TextButton")
+	sBtn.Size = UDim2.new(0.31, 0, 0, 24)
+	sBtn.Position = UDim2.new(0.02 + col * 0.325, 0, 0, 30 + rowIdx * 28)
+	sBtn.BackgroundColor3 = Color3.fromRGB(56, 58, 64)
+	sBtn.Text = preset.label
+	sBtn.TextColor3 = Color3.fromRGB(242, 243, 245)
+	sBtn.Font = Enum.Font.GothamBold
+	sBtn.TextSize = 11
+	sBtn.ZIndex = 13
+	sBtn.Parent = mediaPicker
+	Instance.new("UICorner", sBtn).CornerRadius = UDim.new(0, 5)
+	sBtn.MouseButton1Click:Connect(function()
+		mediaPicker.Visible = false
+		if sendMessage then
+			sendMessage(preset.value)
+		end
+	end)
+end
+
+local customMediaBox = Instance.new("TextBox")
+customMediaBox.Size = UDim2.new(0.72, -10, 0, 24)
+customMediaBox.Position = UDim2.new(0, 8, 0, 86)
+customMediaBox.BackgroundColor3 = Color3.fromRGB(49, 51, 56)
+customMediaBox.PlaceholderText = "GIF/Image ID (e.g. 123456789)"
+customMediaBox.PlaceholderColor3 = Color3.fromRGB(148, 155, 164)
+customMediaBox.Text = ""
+customMediaBox.TextColor3 = Color3.fromRGB(255, 255, 255)
+customMediaBox.Font = Enum.Font.Gotham
+customMediaBox.TextSize = 10
+customMediaBox.ZIndex = 13
+customMediaBox.Parent = mediaPicker
+Instance.new("UICorner", customMediaBox).CornerRadius = UDim.new(0, 5)
+
+local sendImgBtn = Instance.new("TextButton")
+sendImgBtn.Size = UDim2.new(0.26, -6, 0, 24)
+sendImgBtn.Position = UDim2.new(0.74, 0, 0, 86)
+sendImgBtn.BackgroundColor3 = Color3.fromRGB(88, 101, 242)
+sendImgBtn.Text = "Send GIF"
+sendImgBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+sendImgBtn.Font = Enum.Font.GothamBold
+sendImgBtn.TextSize = 10
+sendImgBtn.ZIndex = 13
+sendImgBtn.Parent = mediaPicker
+Instance.new("UICorner", sendImgBtn).CornerRadius = UDim.new(0, 5)
+
+sendImgBtn.MouseButton1Click:Connect(function()
+	local digits = customMediaBox.Text:gsub("%D+", "")
+	if digits ~= "" and sendMessage then
+		customMediaBox.Text = ""
+		mediaPicker.Visible = false
+		sendMessage("[GIF:" .. digits .. "]")
+	end
+end)
+
+editBtn.MouseButton1Click:Connect(function()
+	drawer.Visible = not drawer.Visible
+	if drawer.Visible then
+		mediaPicker.Visible = false
+	end
+end)
+
+saveBtn.MouseButton1Click:Connect(function()
+	if #nameBox.Text > 0 then
+		Profile.DisplayName = nameBox.Text
+	end
+	Profile.LookupUsername = lookupUserBox.Text
+	Profile.Badge = badgeBox.Text
+	Profile.StatusNote = statusBox.Text
+	if colorBox.Text:match("^#%x%x%x%x%x%x$") then
+		Profile.NameColor = colorBox.Text
+	end
+	Profile.AvatarId = avatarBox.Text:gsub("%D+", "")
+	drawer.Visible = false
+
+	task.spawn(function()
+		Profile.ResolvedUserId = resolveUsernameToUserId(Profile.LookupUsername)
+	end)
+end)
+
+-- Render Message Row
+local msgOrder = 1
+local seenIds = {}
+
+local function addMsg(msgKey, userId, dName, hex, badge, statusNote, avId, text, timeStr)
+	if msgKey and seenIds[msgKey] then
+		return
+	end
+	if msgKey then
+		seenIds[msgKey] = true
+	end
+
+	local row = Instance.new("Frame")
+	row.Size = UDim2.new(1, -6, 0, 0)
+	row.AutomaticSize = Enum.AutomaticSize.Y
+	row.BackgroundTransparency = 1
+	row.LayoutOrder = msgOrder
+	msgOrder += 1
+	row.Parent = msgScroll
+
+	local avatar = Instance.new("ImageLabel")
+	avatar.Size = UDim2.new(0, 34, 0, 34)
+	avatar.Position = UDim2.new(0, 2, 0, 2)
+	avatar.BackgroundColor3 = Color3.fromRGB(88, 101, 242)
+	avatar.BorderSizePixel = 0
+	avatar.Parent = row
+	Instance.new("UICorner", avatar).CornerRadius = UDim.new(1, 0)
+	applyAvatar(avatar, userId, avId)
+
+	local badgePart = ""
+	if badge and #badge > 0 then
+		badgePart = string.format(" <font size='10' color='#5865F2'><b>[%s]</b></font>", badge)
+	end
+
+	local statusPart = ""
+	if statusNote and #statusNote > 0 then
+		statusPart = string.format(" <font size='10' color='#A3A6AA'>• %s</font>", statusNote)
+	end
+
+	local header = Instance.new("TextLabel")
+	header.Size = UDim2.new(1, -46, 0, 16)
+	header.Position = UDim2.new(0, 44, 0, 0)
+	header.BackgroundTransparency = 1
+	header.RichText = true
+	header.Text = string.format(
+		"<b><font color='%s'>%s</font></b>%s%s  <font size='10' color='#949BA4'>%s</font>",
+		hex or "#F2F3F5",
+		dName or "User",
+		badgePart,
+		statusPart,
+		timeStr or os.date("%I:%M %p")
+	)
+	header.TextXAlignment = Enum.TextXAlignment.Left
+	header.Font = Enum.Font.Gotham
+	header.TextSize = 12
+	header.Parent = row
+
+	local rawText = text or ""
+	local gifId = rawText:match("^%[GIF:(%d+)%]$")
+	local stickerLabel = rawText:match("^%[STICKER:%s*(.-)%]$")
+
+	if gifId then
+		local gifImg = Instance.new("ImageLabel")
+		gifImg.Size = UDim2.new(0, 140, 0, 110)
+		gifImg.Position = UDim2.new(0, 44, 0, 20)
+		gifImg.BackgroundColor3 = Color3.fromRGB(43, 45, 49)
+		gifImg.Image = "rbxassetid://" .. gifId
+		gifImg.ScaleType = Enum.ScaleType.Fit
+		gifImg.Parent = row
+		Instance.new("UICorner", gifImg).CornerRadius = UDim.new(0, 8)
+	elseif stickerLabel then
+		local stickerBadge = Instance.new("TextLabel")
+		stickerBadge.Size = UDim2.new(0, 110, 0, 44)
+		stickerBadge.Position = UDim2.new(0, 44, 0, 20)
+		stickerBadge.BackgroundColor3 = Color3.fromRGB(64, 66, 73)
+		stickerBadge.Text = stickerLabel
+		stickerBadge.TextColor3 = Color3.fromRGB(255, 255, 255)
+		stickerBadge.Font = Enum.Font.GothamBlack
+		stickerBadge.TextSize = 18
+		stickerBadge.Parent = row
+		Instance.new("UICorner", stickerBadge).CornerRadius = UDim.new(0, 10)
+	else
+		local body = Instance.new("TextLabel")
+		body.Size = UDim2.new(1, -46, 0, 0)
+		body.Position = UDim2.new(0, 44, 0, 17)
+		body.AutomaticSize = Enum.AutomaticSize.Y
+		body.BackgroundTransparency = 1
+		body.TextWrapped = true
+		body.Text = rawText
+		body.TextColor3 = Color3.fromRGB(219, 222, 225)
+		body.TextXAlignment = Enum.TextXAlignment.Left
+		body.Font = Enum.Font.Gotham
+		body.TextSize = 12
+		body.Parent = row
+	end
+
+	task.wait()
+	msgScroll.CanvasSize = UDim2.new(0, 0, 0, listLayout.AbsoluteContentSize.Y + 14)
+	msgScroll.CanvasPosition = Vector2.new(0, math.max(0, listLayout.AbsoluteContentSize.Y - msgScroll.AbsoluteWindowSize.Y))
+end
+
+-- Bottom Input Bar
+local inputFrame = Instance.new("Frame")
+inputFrame.Size = UDim2.new(1, -16, 0, 34)
+inputFrame.Position = UDim2.new(0, 8, 1, -42)
+inputFrame.BackgroundColor3 = Color3.fromRGB(56, 58, 64)
+inputFrame.BorderSizePixel = 0
+inputFrame.Parent = panel
+Instance.new("UICorner", inputFrame).CornerRadius = UDim.new(0, 8)
+
+local inputBox = Instance.new("TextBox")
+inputBox.Size = UDim2.new(1, -82, 1, 0)
+inputBox.Position = UDim2.new(0, 10, 0, 0)
+inputBox.BackgroundTransparency = 1
+inputBox.PlaceholderText = "Message #general"
+inputBox.PlaceholderColor3 = Color3.fromRGB(148, 155, 164)
+inputBox.Text = ""
+inputBox.TextColor3 = Color3.fromRGB(242, 243, 245)
+inputBox.ClearTextOnFocus = false
+inputBox.Font = Enum.Font.Gotham
+inputBox.TextSize = 12
+inputBox.TextXAlignment = Enum.TextXAlignment.Left
+inputBox.Parent = inputFrame
+
+local gifToggleBtn = Instance.new("TextButton")
+gifToggleBtn.Size = UDim2.new(0, 34, 0, 24)
+gifToggleBtn.Position = UDim2.new(1, -68, 0.5, -12)
+gifToggleBtn.BackgroundColor3 = Color3.fromRGB(78, 80, 88)
+gifToggleBtn.Text = "GIF"
+gifToggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+gifToggleBtn.Font = Enum.Font.GothamBold
+gifToggleBtn.TextSize = 10
+gifToggleBtn.Parent = inputFrame
+Instance.new("UICorner", gifToggleBtn).CornerRadius = UDim.new(0, 5)
+
+local stickerToggleBtn = Instance.new("TextButton")
+stickerToggleBtn.Size = UDim2.new(0, 26, 0, 24)
+stickerToggleBtn.Position = UDim2.new(1, -30, 0.5, -12)
+stickerToggleBtn.BackgroundColor3 = Color3.fromRGB(88, 101, 242)
+stickerToggleBtn.Text = "★"
+stickerToggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+stickerToggleBtn.Font = Enum.Font.GothamBold
+stickerToggleBtn.TextSize = 12
+stickerToggleBtn.Parent = inputFrame
+Instance.new("UICorner", stickerToggleBtn).CornerRadius = UDim.new(0, 5)
+
+gifToggleBtn.MouseButton1Click:Connect(function()
+	mediaPicker.Visible = not mediaPicker.Visible
+	if mediaPicker.Visible then
+		drawer.Visible = false
+	end
+end)
+
+stickerToggleBtn.MouseButton1Click:Connect(function()
+	mediaPicker.Visible = not mediaPicker.Visible
+	if mediaPicker.Visible then
+		drawer.Visible = false
+	end
+end)
+
+-- Bottom-Right Resize Handle
+local resizeHandle = Instance.new("TextButton")
+resizeHandle.Name = "ResizeHandle"
+resizeHandle.Size = UDim2.new(0, 18, 0, 18)
+resizeHandle.Position = UDim2.new(1, -18, 1, -18)
+resizeHandle.BackgroundTransparency = 1
+resizeHandle.Text = "◢"
+resizeHandle.TextColor3 = Color3.fromRGB(148, 155, 164)
+resizeHandle.Font = Enum.Font.GothamBold
+resizeHandle.TextSize = 14
+resizeHandle.ZIndex = 15
+resizeHandle.Parent = panel
+
+local resizing = false
+local resizeStartPos, resizeStartSize
+
+resizeHandle.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		resizing = true
+		panel.Draggable = false
+		resizeStartPos = input.Position
+		resizeStartSize = panel.Size
+	end
+end)
+
+UserInputService.InputChanged:Connect(function(input)
+	if not resizing then
+		return
+	end
+	if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+		local delta = input.Position - resizeStartPos
+		local newW = math.clamp(resizeStartSize.X.Offset + delta.X, 280, 720)
+		local newH = math.clamp(resizeStartSize.Y.Offset + delta.Y, 210, 560)
+		panel.Size = UDim2.new(0, newW, 0, newH)
+		mediaPicker.Position = UDim2.new(0, 8, 1, -166)
+	end
+end)
+
+UserInputService.InputEnded:Connect(function(input)
+	if resizing and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
+		resizing = false
+		panel.Draggable = true
+	end
+end)
+
+-- Define sendMessage (forward-declared at top)
+sendMessage = function(text)
+	local msgId = tostring(os.time()) .. "_" .. tostring(math.random(100000, 999999))
+	local nowStr = os.date("%I:%M %p")
+	local effectiveUid = (Profile.Reso
